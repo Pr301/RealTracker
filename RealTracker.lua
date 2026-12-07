@@ -78,6 +78,14 @@ local function InInstance()
   if instanceType == "party" or instanceType == "raid" then return Safe(name) end
 end
 
+-- True when you're inside this dungeon. The game reports Dire Maul and Stratholme as one
+-- instance, so "Dire Maul" lights up all of its wings.
+local function IsCurrentDungeon(d)
+  local instance = InInstance()
+  if not instance then return false end
+  return d.name == instance or d.name:sub(1, #instance + 2) == instance .. " ("
+end
+
 ---------------------------------------------------------------------------
 -- Data
 ---------------------------------------------------------------------------
@@ -177,9 +185,11 @@ function Refresh()
     if r.isHeader then
       local done, total, got, totalReals = Progress(r.dungeon)
       doneAll, gotAll = doneAll + done, gotAll + got
-      local color = done == total and "|cff00ff00" or "|cff66ccff"
-      r.text:SetText(string.format("%s %s%s|r  |cffbbbbbb%d/%d bosses, %d/%d Reals|r",
-        db.collapsed[r.dungeon.name] and "+" or "-", color, r.dungeon.name, done, total, got, totalReals))
+      local here = IsCurrentDungeon(r.dungeon)
+      local color = here and "|cffffff00" or done == total and "|cff00ff00" or "|cff66ccff"
+      r.text:SetText(string.format("%s %s%s|r  %s%d/%d bosses, %d/%d Reals|r",
+        db.collapsed[r.dungeon.name] and "+" or "-", color, r.dungeon.name,
+        here and "|cffffff00" or "|cffbbbbbb", done, total, got, totalReals))
     else
       local k = db.killed[r.boss.name]
       r:SetChecked(k ~= nil)
@@ -304,9 +314,14 @@ local function ShowTooltip(owner)
   for _, d in ipairs(DUNGEONS) do
     local done, total, got, totalReals = Progress(d)
     doneAll, gotAll = doneAll + done, gotAll + got
-    local c = done == total and 0 or 1
+    local r, g, b = 1, 1, 1                                -- not started / in progress: white
+    if done == total then r, g, b = 0, 1, 0 end            -- all done: green
+    local lr, lg, lb = 1, 1, 1
+    if IsCurrentDungeon(d) then                            -- the dungeon you're in: all yellow
+      lr, lg, lb, r, g, b = 1, 1, 0, 1, 1, 0
+    end
     GameTooltip:AddDoubleLine(d.name, string.format("%d/%d  (%d/%d)", done, total, got, totalReals),
-      1, 1, 1, c, 1, c)
+      lr, lg, lb, r, g, b)
   end
   GameTooltip:AddLine(" ")
   GameTooltip:AddDoubleLine("Today", string.format("%d/%d bosses, %d/%d Reals",
@@ -390,7 +405,9 @@ end
 
 function handlers.PLAYER_ENTERING_WORLD()
   lastBoss, pendingLoot = nil, nil
+  Refresh() -- recolor the current dungeon
 end
+handlers.ZONE_CHANGED_NEW_AREA = handlers.PLAYER_ENTERING_WORLD
 
 function handlers.ENCOUNTER_END(_, encounterName, _, _, success)
   encounterName = Safe(encounterName)
