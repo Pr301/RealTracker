@@ -1,8 +1,8 @@
-## Interface: 11507, 11508
+## Interface: 16001
 ## Title: Real Tracker
 ## Notes: Tracks dungeon boss kills that award Tarnished Undermine Real, grouped by dungeon. Resets at daily reset.
 ## Author: pulsar
-## Version: 1.0.0
+## Version: 2.0.0
 ## SavedVariablesPerCharacter: RealTrackerDB
 
 RealTracker.lua

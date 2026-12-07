@@ -1,16 +1,21 @@
--- RealTracker: tracks which dungeon bosses awarded Tarnished Undermine Real today.
+-- RealTracker (WoW Forever): tracks which dungeon bosses awarded Tarnished Undermine Real today.
+--
+-- Forever runs on the modern (Mainline) API: the combat log is off-limits to addons and some
+-- strings can come back as "secret" values. So instead of parsing chat or the combat log, this
+-- watches the Real's count go up (as a currency or as a bag item, whichever it is) and credits
+-- the gain to the boss whose corpse was looted, or else the last boss encounter that ended.
 
 local ADDON = ...
 local REAL_NAME = "tarnished undermine real" -- matched case-insensitively (English client)
 
-local SOURCE_WINDOW_LOOT = 120 -- seconds a looted corpse stays the source for a Real received later
-local SOURCE_WINDOW_BOSS = 180 -- seconds an ENCOUNTER_END boss stays the fallback source
-local SOURCE_WINDOW_DEATH = 30 -- seconds a plain UNIT_DIED stays the last-resort source
+local SOURCE_WINDOW_LOOT = 120 -- seconds a looted corpse stays the source of a gain
+local SOURCE_WINDOW_BOSS = 300 -- seconds a finished encounter stays the fallback source
 
 local db
 local frame, textLine
-local recentDeaths = {} -- [guid] = name, for creatures that died in this instance
-local lastBoss, lastDeath, pendingLoot
+local lastBoss, pendingLoot
+local realItemID          -- learned from the loot window or bags if the Real is an item
+local itemCount           -- last known bag count of the item (nil = no baseline yet)
 
 ---------------------------------------------------------------------------
 -- Helpers
@@ -18,8 +23,15 @@ local lastBoss, lastDeath, pendingLoot
 
 local function now() return GetTime() end
 
+-- Returns s unless it's nil or a secret value we may not touch.
+local function Safe(s)
+  if s == nil or (issecretvalue and issecretvalue(s)) then return nil end
+  return s
+end
+
 local function IsReal(text)
-  return text and text:lower():find(REAL_NAME, 1, true) ~= nil
+  text = Safe(text)
+  return type(text) == "string" and text:lower():find(REAL_NAME, 1, true) ~= nil
 end
 
 local function SecondsUntilReset()
@@ -37,43 +49,23 @@ local function FormatDuration(secs)
   return string.format("%dh %02dm", math.floor(secs / 3600), math.floor(secs % 3600 / 60))
 end
 
--- Turn a GlobalString like "You receive loot: %sx%d." into a Lua pattern.
-local function ToPattern(fmt)
-  if not fmt then return nil end
-  local p = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
-  p = p:gsub("%%s", "(.+)"):gsub("%%d", "(%%d+)")
-  return "^" .. p .. "$"
-end
-
--- Multi-quantity patterns first so the plain ones don't swallow "x3".
-local SELF_PATTERNS = {}
-for _, key in ipairs({
-  "LOOT_ITEM_SELF_MULTIPLE", "LOOT_ITEM_PUSHED_SELF_MULTIPLE", "CURRENCY_GAINED_MULTIPLE",
-  "LOOT_ITEM_SELF", "LOOT_ITEM_PUSHED_SELF", "CURRENCY_GAINED",
-}) do
-  local pat = ToPattern(_G[key])
-  if pat then table.insert(SELF_PATTERNS, pat) end
-end
-
--- Returns the quantity if msg says *you* received Tarnished Undermine Real.
-local function ParseSelfReal(msg)
-  for _, pat in ipairs(SELF_PATTERNS) do
-    local item, qty = msg:match(pat)
-    if item then
-      if IsReal(item) then return tonumber(qty) or 1 end
-      return nil
-    end
-  end
+local function InInstance()
+  local name, instanceType = GetInstanceInfo()
+  if instanceType == "party" or instanceType == "raid" then return Safe(name) end
 end
 
 ---------------------------------------------------------------------------
 -- Data
 ---------------------------------------------------------------------------
 
+local function ClearDay()
+  db.dungeons, db.dungeonOrder, db.total = {}, {}, 0
+end
+
 local function CheckReset()
   if not db then return end
   if db.resetAt and time() >= db.resetAt then
-    db.dungeons, db.dungeonOrder, db.total = {}, {}, 0
+    ClearDay()
     print("|cffffd100RealTracker:|r daily reset - kills cleared.")
   end
   local secs = SecondsUntilReset()
@@ -104,8 +96,41 @@ local function CurrentSource()
   local t = now()
   if pendingLoot and t - pendingLoot.t <= SOURCE_WINDOW_LOOT then return pendingLoot.name end
   if lastBoss and t - lastBoss.t <= SOURCE_WINDOW_BOSS then return lastBoss.name end
-  if lastDeath and t - lastDeath.t <= SOURCE_WINDOW_DEATH then return lastDeath.name end
   return "Unknown boss"
+end
+
+local Refresh -- forward declaration
+
+local function OnRealsGained(qty)
+  local dungeon = InInstance()
+  if not dungeon or qty <= 0 then return end -- only count Reals earned inside an instance
+  local boss = CurrentSource()
+  pendingLoot = nil
+  Record(dungeon, boss, qty)
+  print(string.format("|cffffd100RealTracker:|r +%d from %s (%s)", qty, boss, dungeon))
+  Refresh()
+end
+
+---------------------------------------------------------------------------
+-- Detecting gains
+---------------------------------------------------------------------------
+
+-- Item flavour: count the Real in bags, learning its item ID by name the first time.
+local function FindRealItemID()
+  local lastBag = NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4
+  for bag = 0, lastBag do
+    for slot = 1, C_Container.GetContainerNumSlots(bag) do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and IsReal(info.hyperlink) then return info.itemID end
+    end
+  end
+end
+
+local function CheckItemCount()
+  realItemID = realItemID or FindRealItemID()
+  local count = realItemID and C_Item.GetItemCount(realItemID) or 0
+  if itemCount and count > itemCount then OnRealsGained(count - itemCount) end
+  itemCount = count
 end
 
 ---------------------------------------------------------------------------
@@ -134,7 +159,7 @@ local function BuildText()
   return table.concat(lines, "\n")
 end
 
-local function Refresh()
+function Refresh()
   if frame and frame:IsShown() then
     CheckReset()
     textLine:SetText(BuildText())
@@ -155,9 +180,9 @@ local function CreateUI()
   frame:Hide()
   tinsert(UISpecialFrames, "RealTrackerFrame") -- close with Escape
 
-  frame.TitleText = frame.TitleText or frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  frame.TitleText:SetPoint("TOP", 0, -5)
-  frame.TitleText:SetText("Tarnished Undermine Real")
+  local title = frame.TitleText or frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  title:SetPoint("TOP", 0, -5)
+  title:SetText("Tarnished Undermine Real")
 
   local scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
   scroll:SetPoint("TOPLEFT", 10, -30)
@@ -187,12 +212,6 @@ end
 ---------------------------------------------------------------------------
 
 local events = CreateFrame("Frame")
-
-local function InInstance()
-  local name, instanceType = GetInstanceInfo()
-  if instanceType == "party" or instanceType == "raid" then return name end
-end
-
 local handlers = {}
 
 function handlers.ADDON_LOADED(name)
@@ -202,7 +221,9 @@ function handlers.ADDON_LOADED(name)
   db.dungeons = db.dungeons or {}
   db.dungeonOrder = db.dungeonOrder or {}
   db.total = db.total or 0
+  realItemID = db.realItemID
   CreateUI()
+  events:UnregisterEvent("ADDON_LOADED")
 end
 
 function handlers.PLAYER_LOGIN()
@@ -211,21 +232,13 @@ function handlers.PLAYER_LOGIN()
 end
 
 function handlers.PLAYER_ENTERING_WORLD()
-  wipe(recentDeaths)
-  lastBoss, lastDeath, pendingLoot = nil, nil, nil
+  lastBoss, pendingLoot = nil, nil
+  C_Timer.After(2, CheckItemCount) -- (re)take the bag baseline once bags have loaded
 end
 
 function handlers.ENCOUNTER_END(_, encounterName, _, _, success)
-  if success == 1 then lastBoss = { name = encounterName, t = now() } end
-end
-
-function handlers.COMBAT_LOG_EVENT_UNFILTERED()
-  local _, sub, _, _, _, _, _, destGUID, destName = CombatLogGetCurrentEventInfo()
-  if sub ~= "UNIT_DIED" or not destGUID or not destName then return end
-  local unitType = strsplit("-", destGUID)
-  if unitType ~= "Creature" or not InInstance() then return end
-  recentDeaths[destGUID] = destName
-  lastDeath = { name = destName, t = now() }
+  encounterName = Safe(encounterName)
+  if success == 1 and encounterName then lastBoss = { name = encounterName, t = now() } end
 end
 
 function handlers.LOOT_OPENED()
@@ -234,34 +247,32 @@ function handlers.LOOT_OPENED()
     local link = GetLootSlotLink(slot)
     local _, itemName = GetLootSlotInfo(slot)
     if IsReal(link) or IsReal(itemName) then
-      local name
-      if GetLootSourceInfo then
-        local guid = GetLootSourceInfo(slot)
-        name = guid and recentDeaths[guid]
+      if not realItemID and Safe(link) then
+        realItemID = tonumber(link:match("item:(%d+)"))
+        db.realItemID = realItemID
       end
-      name = name or (UnitIsDead("target") and UnitName("target")) or CurrentSource()
-      pendingLoot = { name = name, t = now() }
+      local name
+      local guid = Safe(GetLootSourceInfo(slot))
+      if guid and guid == Safe(UnitGUID("target")) then name = Safe(UnitName("target")) end
+      pendingLoot = { name = name or CurrentSource(), t = now() }
       return
     end
   end
 end
 
-local function OnSelfMessage(msg)
-  local qty = ParseSelfReal(msg)
-  if not qty then return end
-  local dungeon = InInstance() or GetRealZoneText() or "Unknown"
-  local boss = CurrentSource()
-  pendingLoot = nil
-  Record(dungeon, boss, qty)
-  print(string.format("|cffffd100RealTracker:|r +%d from %s (%s)", qty, boss, dungeon))
-  Refresh()
+function handlers.BAG_UPDATE_DELAYED()
+  CheckItemCount()
+  if realItemID then db.realItemID = realItemID end
 end
-handlers.CHAT_MSG_LOOT = OnSelfMessage
-handlers.CHAT_MSG_CURRENCY = OnSelfMessage
 
-for event in pairs(handlers) do
-  pcall(events.RegisterEvent, events, event) -- some events may not exist on every client
+-- Currency flavour: the client reports the change directly.
+function handlers.CURRENCY_DISPLAY_UPDATE(currencyID, _, quantityChange)
+  if not currencyID or not quantityChange or quantityChange <= 0 then return end
+  local info = C_CurrencyInfo.GetCurrencyInfo(currencyID)
+  if info and IsReal(info.name) then OnRealsGained(quantityChange) end
 end
+
+for event in pairs(handlers) do events:RegisterEvent(event) end
 events:SetScript("OnEvent", function(_, event, ...) handlers[event](...) end)
 
 ---------------------------------------------------------------------------
@@ -273,7 +284,7 @@ SLASH_REALTRACKER2 = "/realtracker"
 SlashCmdList.REALTRACKER = function(arg)
   arg = (arg or ""):lower():match("^%s*(.-)%s*$")
   if arg == "reset" then
-    db.dungeons, db.dungeonOrder, db.total = {}, {}, 0
+    ClearDay()
     print("|cffffd100RealTracker:|r cleared.")
     Refresh()
   elseif arg == "print" then
