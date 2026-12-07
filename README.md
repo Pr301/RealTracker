@@ -1,6 +1,6 @@
 # RealTracker
 
-A World of Warcraft addon for **WoW Forever** that tracks which dungeon bosses gave you **Tarnished Undermine Real** today, grouped by dungeon. The list clears at the daily reset.
+A World of Warcraft addon for **WoW Forever**: a daily checklist of the dungeon bosses that award **Tarnished Undermine Real**, grouped by dungeon. The checklist clears at the daily reset.
 
 ## Install
 
@@ -10,23 +10,30 @@ The TOC declares interface `16001`. If a client patch changes it, check yours wi
 
 ## Usage
 
+Click the **minimap icon** (drag it to move it around the minimap) or type `/reals` to open the checklist. Hover the icon for a per-dungeon summary.
+
+- Every dungeon is listed with its Real-dropping bosses and how many Reals each gives.
+- **Tick or untick any boss by hand.** Click a dungeon name to collapse or expand it.
+- Bosses are also ticked automatically when a boss fight ends, or when Reals arrive after you loot a boss.
+- Reals from a source that isn't in the list show under "Other Reals today".
+
 | Command | What it does |
 | --- | --- |
-| `/reals` | Show or hide the tracker window (Escape closes it) |
-| `/reals print` | Print today's list to chat |
-| `/reals reset` | Clear today's list by hand |
+| `/reals` | Show or hide the checklist (Escape closes it) |
+| `/reals print` | Print each dungeon's progress to chat |
+| `/reals minimap` | Hide or show the minimap icon |
+| `/reals reset` | Clear today's checklist by hand |
+
+## Boss list
+
+The bosses and amounts come from [Method's WoW Forever Reals guide](https://www.method.gg/wow-forever/tarnished-undermine-reals-in-wow-forever-how-to-farm-them-and-all-items) and live in [`Data.lua`](Data.lua). Bosses that guide lists as dropping no Reals are left out. Edit `Data.lua` to correct the list.
 
 ## How it works
 
-WoW Forever uses the modern addon API, where the combat log is off-limits to addons. So RealTracker doesn't read chat or the combat log; it watches your Real count go up instead:
-
-- If the Real is a **currency**, it uses the change the client reports.
-- If it's a **bag item**, it learns the item from the loot window or your bags and compares counts after each bag update.
-
-Only gains inside a dungeon or raid count. Each gain is credited to the boss whose corpse you looted (when it's your target). If it can't tell, the gain goes to the most recent boss encounter that ended, or to "Unknown boss". Bosses are grouped by instance name, with per-dungeon and daily totals. The list clears at the game's daily reset, and the window shows a countdown.
+WoW Forever uses the modern addon API, where the combat log is off-limits to addons. RealTracker watches the Real currency (ID 3469) go up. It credits each gain to the boss whose corpse you looted (when it's your target), or else to the most recent boss fight that ended. Only gains inside a dungeon count.
 
 ## Limits
 
-- English client only: the Real is matched by its English name.
-- Only bosses that gave Reals are listed; it doesn't know which bosses you still have left.
+- Boss names are matched in English.
+- Automatic ticking depends on the in-game boss names matching the list; when they don't, tick the boss by hand.
 - Not tested in game yet.
